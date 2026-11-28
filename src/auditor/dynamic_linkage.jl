@@ -333,6 +333,7 @@ function should_ignore_lib(lib, ::COFFHandle, platform::AbstractPlatform)
         "wsock32.dll",
         "psapi.dll",
         "bcrypt.dll",
+        "avrt.dll",
 
         # Compiler support libraries
         "libgcc_s_seh-1.dll",
