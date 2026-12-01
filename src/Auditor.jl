@@ -18,29 +18,46 @@ const AUDITOR_LOGGING_LOCK = ReentrantLock()
 
 # Per-file locks for patchelf operations. Multiple threads may try to modify
 # the same binary file (e.g., relinking different libraries), so we need to
-# serialize access per file.
-const PATCHELF_FILE_LOCKS = Dict{String,ReentrantLock}()
+# serialize access per file.  Locks are keyed by `FileID` rather than by path, so
+# that all paths referring to the same file (symlinks *and* hard links) share one
+# lock.
+struct FileID
+    device::UInt64
+    inode::UInt64
+end
+
+function FileID(path::AbstractString)
+    st = stat(path)
+    if !ispath(st)
+        throw(Base.IOError("stat($(repr(path))): no such file or directory (ENOENT)", Base.UV_ENOENT))
+    end
+    return FileID(st.device, st.inode)
+end
+
+Base.hash(id::FileID, h::UInt) = hash(id.inode, hash(id.device, hash(FileID, h)))
+
+const PATCHELF_FILE_LOCKS = Dict{FileID,ReentrantLock}()
 const PATCHELF_FILE_LOCKS_LOCK = ReentrantLock()
 
 """
     with_patchelf_lock(f, path::AbstractString)
 
 Execute `f()` while holding a lock specific to the file at `path`.
-This prevents concurrent patchelf operations on the same file.
+This prevents concurrent patchelf operations on the same file, even when it is
+reached through different paths (symlinks or hard links).
 """
 function with_patchelf_lock(f, path::AbstractString)
-    # Normalize the path to ensure consistent locking
-    path = realpath(path)
-    
+    # Identify the file by device and inode, so that hard links and symlinks to
+    # the same file map to the same lock.
+    key = FileID(path)
+
     # Get or create the lock for this file
-    file_lock = Base.@lock PATCHELF_FILE_LOCKS_LOCK begin
-        get!(PATCHELF_FILE_LOCKS, path) do
-            ReentrantLock()
-        end
+    file_lock = @lock PATCHELF_FILE_LOCKS_LOCK begin
+        get!(ReentrantLock, PATCHELF_FILE_LOCKS, key)
     end
-    
+
     # Execute with the file-specific lock held
-    Base.@lock file_lock f()
+    @lock file_lock f()
 end
 
 # Helper function to run a command and print to `io` its invocation and full
