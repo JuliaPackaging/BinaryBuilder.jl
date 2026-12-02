@@ -73,14 +73,14 @@ The toolchain file sets up several CMake environment variables for better cross-
 BinaryBuilder supports also building with Meson.  Since this is going to be a cross-compilation, you have to specify a Meson cross file:
 
 ```sh
-meson --cross-file="${MESON_TARGET_TOOLCHAIN}" --buildtype=release
+meson setup build --cross-file="${MESON_TARGET_TOOLCHAIN}" --buildtype=release
 ```
 
-After configuring the project with `meson`, you can then build and install it with
+After configuring the project in the `build` directory with `meson`, you can then build and install it with
 
 ```
-ninja -j${nproc}
-ninja install
+ninja -C build -j${nproc}
+ninja -C build install
 ```
 
 The wizard automatically suggests using Meson if the `meson.build` file is present.
@@ -98,10 +98,11 @@ Examples of builds performed with Meson include:
 The Go toolchain provided by BinaryBuilder can be requested by adding `:go` to the `compilers` keyword argument to [`build_tarballs`](@ref): `compilers=[:c, :go]`, and a specific version of the toolchain can be selected by adding the `preferred_go_version` keyword argument to [`build_tarballs`](@ref).  Go-based packages can usually be built and installed with `go`:
 
 ```sh
+mkdir -p ${bindir}
 go build -o ${bindir}
 ```
 
-The Go toolchain provided by BinaryBuilder automatically selects the appropriate target.
+`go build -o` writes the executable into `${bindir}` only if that directory already exists; otherwise it creates an executable named `bin`.  The Go toolchain provided by BinaryBuilder automatically selects the appropriate target.
 
 Example of packages using Go:
 
@@ -123,9 +124,9 @@ Example of packages using Rust:
 * [Librsvg](https://github.com/JuliaPackaging/Yggdrasil/blob/ea43d07d264046e8c94a460907bba209a015c10f/L/Librsvg/build_tarballs.jl#L35-L45): it uses a build system based on Autoconf which would internally call `cargo build`, but the user has to follow the `./configure` + `make` + `make install` sequence.
 
 
-!!! warn
+!!! note
 
-	The Rust toolchain currently used does not work with the `i686-w64-mingw32` (32-bit Windows) platform.
+    On the `i686-w64-mingw32` (32-bit Windows) platform, Rust code is compiled with `-C panic=abort`, because unwinding doesn't work there: a panic aborts the program.
 
 ## OCaml builds
 
@@ -167,7 +168,7 @@ This is simply compiling a single shared library, `libhello`, from `hello.cpp`.
 
 In the wizard, the `vim` editor is available for editing files. But, it doesn't leave any record in the build script. One generally needs to provide patch files or use something like `sed`. If a file needs patching, we suggest using `git` to add the entire worktree to a new repo, make the changes you need, then use `git diff -p` to output a patch that can be included alongside your build recipe.
 
-You can include local files like patches very easily by placing them within a `bundled/patches` nested directory, and then providing `"./bundled"` as one of the `sources` for your build.  See, for example, [`OpenBLAS`](https://github.com/JuliaPackaging/Yggdrasil/tree/8d5a27e24016c0ff2eae379f15dca17e79fd4be4/O/OpenBLAS/OpenBLAS%400.3.13).
+You can include local files like patches very easily by placing them within a `bundled/patches` nested directory, and then providing `DirectorySource("./bundled")` as one of the `sources` for your build.  See, for example, [`OpenBLAS`](https://github.com/JuliaPackaging/Yggdrasil/tree/8d5a27e24016c0ff2eae379f15dca17e79fd4be4/O/OpenBLAS/OpenBLAS%400.3.13).
 
 ## Automatic environment variables
 
@@ -177,7 +178,7 @@ The following environment variables are automatically set in the build environme
 * `CXX`: the C++ cross compiler
 * `FC`: the Fortran cross compiler
 
-The above variables point to utilities for the target environment.  To reference the utilities for the host environment either prepend `HOST` or append `_HOST`.  For example, `HOSTCC` and `CC_HOST` point to the native C compiler.
+The above variables point to utilities for the target environment.  To reference the utilities for the host environment, prepend `HOST`, `HOST_` or `BUILD_`, or append `_FOR_BUILD` or `_BUILD`.  For example, `HOSTCC` and `CC_FOR_BUILD` point to the native C compiler.
 
 These are other environment variables that you may occasionally need to set during a build
 
@@ -205,6 +206,10 @@ The following variables are useful to control the build script over different ta
 * `exeext`: extension of the executable on the target system, including the dot if present.  It is ".exe" for Windows and the empty string "" for all the other target platforms
 * `SRC_NAME`: name of the project being built
 
+## Compiler flags that stop the build
+
+The products must run on every CPU of the target architecture, so by default the compiler wrappers in the build environment exit with an error when they are passed `-march=` (`lock_microarchitecture=false` in [`build_tarballs`](@ref) turns this off).  To build optimized variants for specific microarchitectures, use [`expand_microarchitectures`](@ref) instead.  The GCC wrappers also reject `-Ofast`, `-ffast-math` and `-funsafe-math-optimizations`, unless `allow_unsafe_flags=true`.  Remove these flags from the build system of the package, for example with `sed`.
+
 ## Using GCC on macOS and FreeBSD
 
 For these target systems Clang is the default compiler, however some programs may not be compatible with Clang.
@@ -225,7 +230,7 @@ fi
 
 Many numerical libraries link to [BLAS](https://en.wikipedia.org/wiki/Basic_Linear_Algebra_Subprograms)/[LAPACK](https://en.wikipedia.org/wiki/LAPACK) libraries to execute optimised linear algebra routines.
 It is important to understand that the elements of the arrays manipulated by these libraries can be indexed by either 32-bit integer numbers ([LP64](https://en.wikipedia.org/wiki/64-bit_computing#64-bit_data_models)), or 64-bit integers (ILP64).
-For example, Julia itself employs BLAS libraries for linear algebra, and it expects ILP64 model on 64-bit platforms (e.g. the `x86_64` and `aarch64` architectures) and LP64 on LP64 on 32-bit platforms (e.g. the `i686` and `armv7l` architectures).
+For example, Julia itself employs BLAS libraries for linear algebra, and it expects ILP64 model on 64-bit platforms (e.g. the `x86_64` and `aarch64` architectures) and LP64 on 32-bit platforms (e.g. the `i686` and `armv7l` architectures).
 Furthermore, Julia comes by default with [`libblastrampoline`](https://github.com/JuliaLinearAlgebra/libblastrampoline), a library which doesn't implement itself any BLAS/LAPACK routine but it forwards all BLAS/LAPACK function calls to another library (by default OpenBLAS) which can be designated at runtime, allowing you to easily switch between different backends if needed.
 `libblastrampoline` provides both ILP64 and LP64 interfaces on 64-bit platforms, in the former case BLAS function calls are expected to have the `_64` suffix to the standard BLAS names.
 
@@ -233,7 +238,7 @@ If in your build you need to use a package to a BLAS/LAPACK library you have the
 
 * use ILP64 interface on 64-bit systems and LP64 interface on 32-bit ones, just like Julia itself.
   In this case, when targeting 64-bit systems you will need to make sure all BLAS/LAPACK function calls in the package you want to build will follow the expected naming convention of using the `_64` suffix, something which most packages would not do automatically.
-  The build systems of some packages (e.g. [`OpenBLAS`](https://github.com/JuliaPackaging/Yggdrasil/blob/b7f5e3c48f292078bbed4c9fdad071da7875c0bc/O/OpenBLAS/common.jl#L125) and [`SuiteSparse`](https://github.com/JuliaPackaging/Yggdrasil/blob/master/S/SuiteSparse/SuiteSparse%407/build_tarballs.jl#L30-L39)) provide this option out-of-the-box, but in most cases you will need to rename the symbols manually using the preprocessor, see for example the [`armadillo`](https://github.com/JuliaPackaging/Yggdrasil/blob/b7f5e3c48f292078bbed4c9fdad071da7875c0bc/A/armadillo/build_tarballs.jl#L29-L41) recipe.
+  The build systems of some packages (e.g. [`OpenBLAS`](https://github.com/JuliaPackaging/Yggdrasil/blob/b7f5e3c48f292078bbed4c9fdad071da7875c0bc/O/OpenBLAS/common.jl#L125) and [`SuiteSparse`](https://github.com/JuliaPackaging/Yggdrasil/blob/4266f6354e56c5d8fa9f5c35a3d2186750c27d65/S/SuiteSparse/common.jl#L139-L148)) provide this option out-of-the-box, but in most cases you will need to rename the symbols manually using the preprocessor, see for example the [`armadillo`](https://github.com/JuliaPackaging/Yggdrasil/blob/b7f5e3c48f292078bbed4c9fdad071da7875c0bc/A/armadillo/build_tarballs.jl#L29-L41) recipe.
   If you are ready to use ILP64 interface on 64-bit systems, you can choose different libraries to link to:
   - `libblastrampoline`, using the `libblastrampoline_jll` dependency.
     This is the recommended solution, as it is also what is used by Julia itself, it does not introduce new dependencies, a default backing BLAS/LAPACK is always provided, and also the package you are building can take advantage of `libblastrampoline`'s mechanism to switch between different BLAS/LAPACK backend for optimal performance.
@@ -244,11 +249,11 @@ If in your build you need to use a package to a BLAS/LAPACK library you have the
         ```
         as dependency and also pass `julia_compat="1.9"` as keyword argument to the [`build_tarballs`](@ref) function
       * to link to `libblastrampoline` you should use `-lblastrampoline` when targeting Unix systems, and `-lblastrampoline-5` (`5` being the major version of the library) when targeting Windows.
-  - link directly to other libraries which provide the ILP64 interface on 64-bit systems and the LP64 interface on 32-bit systems, like `OpenBLAS_jll` (what is used by default by julia to back `libblastrampoline`), but once you made the effort to respect the ILP64 interface linking to `libbastrampoline` may be more convenient
+  - link directly to other libraries which provide the ILP64 interface on 64-bit systems and the LP64 interface on 32-bit systems, like `OpenBLAS_jll` (what is used by default by julia to back `libblastrampoline`), but once you made the effort to respect the ILP64 interface linking to `libblastrampoline` may be more convenient
 * always use LP64 interface, also on 64-bit systems.
-  This may be a simpler option if renamining the BLAS/LAPACK symbols is too cumbersome in your case.
+  This may be a simpler option if renaming the BLAS/LAPACK symbols is too cumbersome in your case.
   In terms of libraries to link to:
-  - also in this case you can link to `libblastrampoline`, however you _must_ make sure an LP64 BLAS/LAPACK library is backing `libblastrampoline`, otherwise all BLAS/LAPACK calls from the library will result in hard-to-debug segmentation faults, because in this case Julia does not provided a default backing LP64 BLAS/LAPACK library on 64-bit systems
+  - also in this case you can link to `libblastrampoline`, however you _must_ make sure an LP64 BLAS/LAPACK library is backing `libblastrampoline`, otherwise all BLAS/LAPACK calls from the library will result in hard-to-debug segmentation faults, because in this case Julia does not provide a default backing LP64 BLAS/LAPACK library on 64-bit systems
   - alternatively, you can use builds of BLAS/LAPACK libraries which always use LP64 interface also on 64-bit platforms, like the package `OpenBLAS32_jll`.
 
 ## Dependencies for the target system vs host system
@@ -270,7 +275,7 @@ You need to understand the build process of package you want to compile in order
 
 ## Installing the license file
 
-Generated tarballs should come with the license of the library that you want to install.  If at the end of a successful build there is only one directory inside `${WORKSPACE}/srcdir`, BinaryBuilder will look into it for files with typical names for license (like `LICENSE`, `COPYRIGHT`, etc... with some combinations of extensions) and automatically install them to `${prefix}/share/licenses/${SRC_NAME}/`.  If in the final tarball there are no files in this directory a warning will be issued, to remind you to provide a license file.
+Generated tarballs should come with the license of the library that you want to install.  If at the end of a successful build there is only one directory inside `${WORKSPACE}/srcdir`, BinaryBuilder will look into it for files with typical names for license (like `LICENSE`, `COPYRIGHT`, etc... with some combinations of extensions) and automatically install them to `${prefix}/share/licenses/${SRC_NAME}/`.  If in the final tarball there are no files in this directory the audit logs an error, to remind you to provide a license file.
 
 If the license file is not automatically installed (for example because there is more than one directory in `${WORKSPACE}/srcdir` or because the file name doesn't match the expected pattern) you have to manually install the file.  In the build script you can use the `install_license` command.  See the [Utilities in the build environment](@ref utils_build_env) section below.
 
