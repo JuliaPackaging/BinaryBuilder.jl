@@ -6,6 +6,23 @@ using BinaryBuilder: jll_uuid, build_project_dict, get_github_author_login, Wiza
 
 module TestJLL end
 
+# Test that `expr` throws an error whose message matches `pattern`.  `@test_throws`
+# accepts a pattern only since Julia v1.8; `showerror` also covers errors wrapped in a
+# `CompositeException`.
+macro test_throws_msg(pattern, expr)
+    test = Expr(:macrocall, Symbol("@test"), __source__, :(occursin(pattern, msg)))
+    quote
+        pattern = $(esc(pattern))
+        msg = try
+            $(esc(expr))
+            "no exception thrown"
+        catch err
+            sprint(showerror, err)
+        end
+        $test
+    end
+end
+
 @testset "JLLs - utils" begin
     @testset "jll_uuid" begin
         @test jll_uuid("Zlib_jll") == UUID("83775a58-1f1d-513f-b197-d71354ab007a")
@@ -43,17 +60,28 @@ module TestJLL end
         @test !haskey(BinaryBuilder.build_project_dict("foo", v"1.2", Dependency[], "1.6")["deps"], "Pkg")
     end
 
-    @testset "filter_main_tarball" begin
-        @test !BinaryBuilder.filter_main_tarball("", AnyPlatform())
-        @test BinaryBuilder.filter_main_tarball("F/Foo/products/Foo.v1.2.3.any.tar.gz", AnyPlatform())
-        @test BinaryBuilder.filter_main_tarball("F/Foo/products/Foo.v1.2.3.x86_64-linux-gnu.tar.gz", Platform("x86_64", "linux"))
-        @test !BinaryBuilder.filter_main_tarball("F/Foo/products/Foo-logs.v1.2.3.x86_64-linux-gnu.tar.gz", Platform("x86_64", "linux"))
-        @test !BinaryBuilder.filter_main_tarball("F/Foo/products/Foo.v1.2.3.x86_64-linux-gnu-cxx11.tar.gz", Platform("x86_64", "linux"))
-        @test !BinaryBuilder.filter_main_tarball("F/Foo/products/Foo.v1.2.3.x86_64-linux-gnu.tar.gz", Platform("x86_64", "linux"; cxxstring_abi="cxx11"))
-        @test BinaryBuilder.filter_main_tarball("F/Foo/products/Foo.v1.2.3.x86_64-linux-gnu-cxx11.tar.gz", Platform("x86_64", "linux"; cxxstring_abi="cxx11"))
-        @test BinaryBuilder.filter_main_tarball("F/Foo_Bar/products/Foo_Bar.v1.2.3.aarch64-linux-gnu-cuda+12.0-cuda_platform+jetson.tar.gz", Platform("aarch64", "linux"; cuda="12.0", cuda_platform="jetson"))
-        @test BinaryBuilder.filter_main_tarball("F/Foo_Bar/products/Foo_Bar.v1.2.3.aarch64-linux-gnu-cuda_platform+jetson-cuda+12.0.tar.gz", Platform("aarch64", "linux"; cuda="12.0", cuda_platform="jetson"))
-        @test BinaryBuilder.filter_main_tarball("F/Foo/Foo@1.2/products/Foo.v1.2.3.x86_64-linux-gnu.tar.gz", Platform("x86_64", "linux"))
+    @testset "main_tarball_platform" begin
+        tarball_platform = BinaryBuilder.main_tarball_platform
+        # Not a tarball at all: quietly not our business.  The `.meta.json` case matters --
+        # those sit right next to the tarballs, and the pattern used to backtrack
+        # catastrophically on them ("match limit exceeded") rather than just not matching.
+        @test tarball_platform("") === nothing
+        @test tarball_platform("F/Foo/products/Foo.v1.2.3.x86_64-linux-gnu.meta.json") === nothing
+        @test tarball_platform("F/Foo_Bar/products/Foo_Bar.v1.2.3.aarch64-linux-gnu-cuda+12.0-cuda_platform+jetson.meta.json") === nothing
+        @test tarball_platform("L") === nothing
+        # Looks like a tarball, but isn't named like one: worth complaining about
+        @test (@test_logs (:warn, r"does not match expected pattern") tarball_platform("F/Foo/products/nonsense.tar.gz")) === nothing
+        @test tarball_platform("F/Foo/products/Foo.v1.2.3.any.tar.gz") == AnyPlatform()
+        @test tarball_platform("F/Foo/products/Foo.v1.2.3.x86_64-linux-gnu.tar.gz") == Platform("x86_64", "linux")
+        @test tarball_platform("F/Foo/products/Foo-logs.v1.2.3.x86_64-linux-gnu.tar.gz") === nothing
+        @test tarball_platform("F/Foo/products/Foo.v1.2.3.x86_64-linux-gnu-cxx11.tar.gz") != Platform("x86_64", "linux")
+        @test tarball_platform("F/Foo/products/Foo.v1.2.3.x86_64-linux-gnu.tar.gz") != Platform("x86_64", "linux"; cxxstring_abi="cxx11")
+        @test tarball_platform("F/Foo/products/Foo.v1.2.3.x86_64-linux-gnu-cxx11.tar.gz") == Platform("x86_64", "linux"; cxxstring_abi="cxx11")
+        # The two spellings of the same platform have to land on the same lookup key
+        cuda = Platform("aarch64", "linux"; cuda="12.0", cuda_platform="jetson")
+        @test tarball_platform("F/Foo_Bar/products/Foo_Bar.v1.2.3.aarch64-linux-gnu-cuda+12.0-cuda_platform+jetson.tar.gz") == cuda
+        @test tarball_platform("F/Foo_Bar/products/Foo_Bar.v1.2.3.aarch64-linux-gnu-cuda_platform+jetson-cuda+12.0.tar.gz") == cuda
+        @test tarball_platform("F/Foo/Foo@1.2/products/Foo.v1.2.3.x86_64-linux-gnu.tar.gz") == Platform("x86_64", "linux")
     end
 
     @testset "get_github_author_login" begin
@@ -88,6 +116,14 @@ end
             return platform
         end
         """
+        toplevel_block = """
+        const toplevel_marker = 42
+        toplevel_available() = is_available()
+        const init_saw_toplevel = Ref{Union{Nothing,Int}}(nothing)
+        """
+        init_block = """
+        init_saw_toplevel[] = toplevel_marker
+        """
         # Julia compat.  Include Julia v1.6 to exercise the code path which forces lazy
         # artifacts when augmenting the platform
         julia_compat = "1.6"
@@ -109,7 +145,9 @@ end
                 libfoo_products,
                 dependencies;
                 julia_compat,
+                init_block,
                 augment_platform_block,
+                toplevel_block,
             )
             # Generate the JSON file
             println(buff, JSON.json(dict))
@@ -141,11 +179,9 @@ end
         ) do
             # What follows loosely mimics what we do to build JLL packages in
             # Yggdrasil.
-            buff = IOBuffer(strip(String(take!(buff))))
-            objs = []
-            while !eof(buff)
-                push!(objs, BinaryBuilder.JSON.parse(buff))
-            end
+            seekstart(buff)
+            # There is one JSON object per line
+            objs = [BinaryBuilder.JSON.parse(line; dicttype=Dict) for line in eachline(buff) if !isempty(line)]
 
             # Merging modifies `obj`, so let's keep an unmerged version around
             objs_unmerged = deepcopy(objs)
@@ -154,6 +190,7 @@ end
             merged = BinaryBuilder.merge_json_objects(objs)
             BinaryBuilder.cleanup_merged_object!(merged)
             BinaryBuilder.cleanup_merged_object!.(objs_unmerged)
+            @test merged["toplevel_block"] == toplevel_block
 
             # Determine build version
             name = merged["name"]
@@ -175,6 +212,13 @@ end
 
             tag = "$(name)-v$(build_version)"
             upload_prefix = "https://github.com/$(repo)/releases/download/$(tag)"
+
+            # `autobuild` should have left its metadata next to each tarball, so that the
+            # rebuild below can skip unpacking and re-hashing them
+            for f in readdir(download_dir)
+                (endswith(f, ".tar.gz") && !occursin("-logs.", f)) || continue
+                @test isfile(joinpath(download_dir, BinaryBuilder.build_meta_path(f)))
+            end
 
             # This loop over the unmerged objects necessary in the event that we have multiple packages being built by a single build_tarballs.jl
             for (i,json_obj) in enumerate(objs_unmerged)
@@ -212,11 +256,181 @@ end
             @test !contains(readchomp(freebsd_wrapper), "using Zlib_jll")
             @test !contains(readchomp(platform_wrapper), "using Preferences")
             @test !contains(readchomp(freebsd_wrapper),  "using Preferences")
-            @test contains(readchomp(main_src),  "using Preferences")
+            main_source = readchomp(main_src)
+            @test contains(main_source, "using Preferences")
+            @test contains(main_source, toplevel_block)
+            generate_main_file = findfirst("JLLWrappers.@generate_main_file(", main_source)
+            toplevel_marker = findfirst("const toplevel_marker = 42", main_source)
+            @test !isnothing(generate_main_file)
+            @test !isnothing(toplevel_marker)
+            if !isnothing(generate_main_file) && !isnothing(toplevel_marker)
+                @test first(generate_main_file) < first(toplevel_marker)
+            end
             # Load JLL package and run some actual code from it.
             @eval TestJLL using libfoo_jll
             @test 6.08 ≈ @eval TestJLL ccall((:foo, libfoo), Cdouble, (Cdouble, Cdouble), 2.3, 4.5)
             @test @eval TestJLL libfoo_jll.is_available()
+            @test (@eval TestJLL libfoo_jll.toplevel_marker) == 42
+            @test @eval TestJLL libfoo_jll.toplevel_available()
+            @test (@eval TestJLL libfoo_jll.init_saw_toplevel[]) == 42
+
+            # Toplevel definitions must also be available when no wrapper matches the host.
+            freebsd_obj = only(obj for obj in objs_unmerged if obj["platforms"] == [freebsd])
+            unavailable_name = "libfoo_unavailable"
+            unavailable_code_dir = joinpath(build_path, "unavailable_jll")
+            BinaryBuilder.rebuild_jll_package(
+                unavailable_name,
+                build_version,
+                freebsd_obj["sources"],
+                freebsd_obj["platforms"],
+                freebsd_obj["products"],
+                freebsd_obj["dependencies"],
+                download_dir,
+                upload_prefix;
+                code_dir = unavailable_code_dir,
+                julia_compat,
+                init_block,
+                augment_platform_block,
+                toplevel_block,
+            )
+            Pkg.develop(PackageSpec(path=unavailable_code_dir))
+            @eval TestJLL using libfoo_unavailable_jll
+            @test !(@eval TestJLL libfoo_unavailable_jll.is_available())
+            @test (@eval TestJLL libfoo_unavailable_jll.toplevel_marker) == 42
+            @test !(@eval TestJLL libfoo_unavailable_jll.toplevel_available())
+        end
+    end
+end
+
+@testset "JLLs - product order" begin
+    # products are initialized in the order they are listed in the recipe, which matters
+    # for libraries that depend on each other without an rpath.
+    products = Product[
+        LibraryProduct("libqux", :libqux),
+        LibraryProduct("libbar", :libbar),
+        ExecutableProduct("baz", :baz),
+        LibraryProduct("libfoo", :libfoo),
+    ]
+    products_info = Dict{Product,Any}()
+    for p in products
+        name = p isa LibraryProduct ? first(p.libnames) : first(p.binnames)
+        products_info[p] = Dict("path" => "lib/$(name).so", "soname" => "$(name).so.1")
+    end
+    platform = Platform("x86_64", "linux")
+    build_output_meta = Dict(platform => ("qux.tar.gz", "0"^64, Base.SHA1("0"^40), products_info))
+    mktempdir() do code_dir
+        BinaryBuilder.build_jll_package("qux", v"1.0.0", [], code_dir, build_output_meta,
+                                        Dependency[], "https://example.com"; products)
+        wrapper = read(joinpath(code_dir, "src", "wrappers", "$(triplet(platform)).jl"), String)
+        declarations = [m.captures[1] for m in eachmatch(r"@declare_\w+_product\((\w+)", wrapper)]
+        @test declarations == ["libqux", "libbar", "baz", "libfoo"]
+        inits = [m.captures[1] for m in eachmatch(r"@init_\w+_product\(\s*(\w+)", wrapper)]
+        @test inits == ["libqux", "libbar", "baz", "libfoo"]
+    end
+
+    # the order also survives the `--meta-json` round trip used by Yggdrasil's CI, where
+    # the objects of several `build_tarballs` invocations are merged before packaging.
+    meta = BinaryBuilder.get_meta_json("qux", v"1.0.0", AbstractSource[], "", [platform], products, Dependency[])
+    obj = JSON.parse(sprint(JSON.print, meta); dicttype=Dict)
+    merged = BinaryBuilder.merge_json_objects([deepcopy(obj), obj])
+    BinaryBuilder.cleanup_merged_object!(merged)
+    @test string.(variable_name.(merged["products"])) == ["libqux", "libbar", "baz", "libfoo"]
+end
+
+@testset "JLLs - reused tarballs" begin
+    products = Product[LibraryProduct("libfoo", :libfoo)]
+    linux = Platform("x86_64", "linux")
+    macos = Platform("aarch64", "macos")
+    products_info = Dict{Product,Any}(products[1] => Dict("path" => "lib/libfoo.so", "soname" => "libfoo.so"))
+    fresh_hash = Base.SHA1("1"^40)
+    reused_hash = Base.SHA1("2"^40)
+    upload_prefix = "https://github.com/JuliaBinaryWrappers/Foo_jll.jl/releases/download/Foo-v1.1.0+0"
+    reused_url = "https://github.com/JuliaBinaryWrappers/Foo_jll.jl/releases/download/Foo-v1.0.0+0/Foo.v1.0.0.$(triplet(macos)).tar.gz"
+
+    mktempdir() do dir
+        download_dir = mkpath(joinpath(dir, "download"))
+        meta_dir = mkpath(joinpath(dir, "meta"))
+        code_dir = joinpath(dir, "code")
+
+        # This release builds the Linux tarball, and reuses the macOS one from v1.0.0, of
+        # which only the sidecar is around.
+        fresh = joinpath(download_dir, "Foo.v1.1.0.$(triplet(linux)).tar.gz")
+        write(fresh, "fresh")
+        BinaryBuilder.write_build_meta(joinpath(meta_dir, basename(fresh)), open(io -> bytes2hex(sha256(io)), fresh),
+                         fresh_hash, products_info)
+        BinaryBuilder.write_build_meta(joinpath(meta_dir, basename(reused_url)), "3"^64, reused_hash, products_info)
+
+        rebuild(reused_urls) = BinaryBuilder.rebuild_jll_package(
+            "Foo", v"1.1.0", AbstractSource[], [linux, macos], products, Dependency[],
+            download_dir, upload_prefix; code_dir, build_meta_dir=meta_dir, reused_urls)
+
+        rebuild([reused_url])
+        artifacts = TOML.parsefile(joinpath(code_dir, "Artifacts.toml"))["Foo"]
+        by_os = Dict(a["os"] => a for a in artifacts)
+        @test only(by_os["linux"]["download"])["url"] == "$(upload_prefix)/$(basename(fresh))"
+        @test by_os["linux"]["git-tree-sha1"] == bytes2hex(fresh_hash.bytes)
+        @test only(by_os["macos"]["download"])["url"] == reused_url
+        @test only(by_os["macos"]["download"])["sha256"] == "3"^64
+        @test by_os["macos"]["git-tree-sha1"] == bytes2hex(reused_hash.bytes)
+        @test isfile(joinpath(code_dir, "src", "wrappers", "$(triplet(macos)).jl"))
+
+        # Without the reused tarball, the release is incomplete
+        @test_throws ErrorException("Incomplete JLL release!  Could not find tarball for $(triplet(macos))") rebuild(String[])
+
+        # A platform can't be both rebuilt and reused
+        linux_url = "https://github.com/JuliaBinaryWrappers/Foo_jll.jl/releases/download/Foo-v1.0.0+0/Foo.v1.0.0.$(triplet(linux)).tar.gz"
+        @test_throws_msg r"both rebuilt .* and reused" rebuild([reused_url, linux_url])
+
+        @test_throws_msg r"reused from both" rebuild([reused_url, replace(reused_url, "Foo-v1.0.0" => "Foo-v0.9.0")])
+        @test_throws_msg r"not an https:// URL" rebuild([replace(reused_url, "https://" => "http://")])
+
+        # The dictionary method, as called from Yggdrasil with a meta-json object
+        obj = Dict("name" => "Foo", "version" => v"1.1.0", "sources" => AbstractSource[],
+                   "platforms" => [linux, macos], "products" => products, "dependencies" => Dependency[])
+        # That method has no `code_dir` argument, so redirect the default
+        old_devdir = BinaryBuilder.devdir[]
+        BinaryBuilder.devdir[] = joinpath(dir, "devdir")
+        try
+            BinaryBuilder.rebuild_jll_package(obj; download_dir, build_meta_dir=meta_dir, upload_prefix,
+                                              build_version=v"1.1.0", reused_urls=Any[reused_url])
+            artifacts = TOML.parsefile(joinpath(BinaryBuilder.codedir("Foo"), "Artifacts.toml"))["Foo"]
+            @test only(only(a["download"])["url"] for a in artifacts if a["os"] == "macos") == reused_url
+        finally
+            BinaryBuilder.devdir[] = old_devdir
+        end
+
+        # A reused tarball needs its sidecar, there is nothing to unpack
+        rm(joinpath(meta_dir, BinaryBuilder.build_meta_path(basename(reused_url))))
+        @test_throws_msg r"No usable build metadata" rebuild([reused_url])
+    end
+
+    # A rebuilt FreeBSD tarball still named after the OS version conflicts with a reused
+    # one that isn't
+    mktempdir() do dir
+        freebsd = Platform("x86_64", "freebsd")
+        write(joinpath(dir, "Foo.v1.1.0.x86_64-unknown-freebsd11.1.tar.gz"), "fresh")
+        url = "https://github.com/JuliaBinaryWrappers/Foo_jll.jl/releases/download/Foo-v1.0.0+0/Foo.v1.0.0.x86_64-unknown-freebsd.tar.gz"
+        @test_throws_msg r"both rebuilt .* and reused" BinaryBuilder.rebuild_jll_package(
+            "Foo", v"1.1.0", AbstractSource[], [freebsd], products, Dependency[], dir,
+            "https://example.com"; code_dir=joinpath(dir, "code"), reused_urls=[url])
+    end
+end
+
+@testset "JLLs - build options in meta-json" begin
+    mktempdir() do dir
+        cd(dir) do
+            meta_path = joinpath(dir, "meta.json")
+            build_tarballs(["--meta-json=$(meta_path)"], "Foo", v"1.0.0", AbstractSource[], "true",
+                           [Platform("x86_64", "linux")], Product[], Dependency[];
+                           preferred_gcc_version=v"9", compilers=[:c, :rust], skip_audit=true,
+                           augment_platform_block="# augment", init_block="# init")
+            options = JSON.parsefile(meta_path)["build_options"]
+            @test options == Dict(
+                "preferred_gcc_version" => repr(v"9"),
+                "compilers" => repr([:c, :rust]),
+                "skip_audit" => "true",
+                "compression_format" => repr("gzip"),
+            )
         end
     end
 end
