@@ -48,10 +48,10 @@ NAME_jll
         ├── i686-linux-musl.jl
         ├── i686-w64-mingw32.jl
         ├── powerpc64le-linux-gnu.jl
-        ├── x86_64-apple-darwin14.jl
+        ├── x86_64-apple-darwin.jl
         ├── x86_64-linux-gnu.jl
         ├── x86_64-linux-musl.jl
-        ├── x86_64-unknown-freebsd11.1.jl
+        ├── x86_64-unknown-freebsd.jl
         └── x86_64-w64-mingw32.jl
 ```
 
@@ -98,13 +98,15 @@ variables:
 * `artifact_dir`: the absolute path to where the artifact for the current
   platform has been installed.  This is the "prefix" where the
   binaries/libraries/files are placed;
-* `PATH`: the value of the
+* `PATH`: a `Ref` holding the value of the
   [`PATH`](https://en.wikipedia.org/wiki/PATH_(variable)) environment variable
-  needed to run executables in the current JLL package, if any;
+  needed to run executables in the current JLL package, if any; read it with
+  `PATH[]`;
 * `PATH_list`: the list of directories in `PATH` as a vector of `String`s;
-* `LIBPATH`: the value of the environment variable that holds the list of
-  directories in which to search shared libraries.  This has the correct value
-  for the libraries provided by the current JLL package;
+* `LIBPATH`: a `Ref` holding the value of the environment variable that holds
+  the list of directories in which to search shared libraries, read with
+  `LIBPATH[]`.  This has the correct value for the libraries provided by the
+  current JLL package;
 * `LIBPATH_list`: the list of directories in `LIBPATH` as a vector of `String`s.
 
 The wrapper files for each platform also define the
@@ -145,9 +147,7 @@ A [`LibraryProduct`](@ref) is a shared library that can be
 from Julia.  Assuming that the product is called `libdataproc`, the wrapper
 defines the following variables:
 
-* `libdataproc`: this is the exported
-  [`const`](https://docs.julialang.org/en/v1/manual/variables-and-scoping/#Constants-1)
-  variable that should be used in
+* `libdataproc`: this is the exported variable that should be used in
   [`ccall`](https://docs.julialang.org/en/v1/manual/calling-c-and-fortran-code/index.html):
 
   ```julia
@@ -155,10 +155,11 @@ defines the following variables:
                     (Cstring, Cint), data_lines[1], length(data_lines[1]))
   ```
 
-  Roughly speaking, the value of this variable is the basename of the shared
-  library, not its full absolute path;
-* `libdataproc_path`: the full absolute path of the shared library.  Note that
-  this is not `const`, thus it can't be used in `ccall`;
+  In Julia v1.6 and later its value is the full absolute path of the shared
+  library.  In older versions it is a
+  [`const`](https://docs.julialang.org/en/v1/manual/variables-and-scoping/#Constants-1)
+  holding the soname of the library, not its full absolute path;
+* `libdataproc_path`: the full absolute path of the shared library;
 * `libdataproc_handle`: the address in memory of the shared library after it has
   been loaded at initialization time.
 
@@ -175,7 +176,7 @@ run(`$(mungify_exe()) $arguments`)
 
 However, this is only available in Julia v1.6 and later. If you really must
 support older Julia versions, you can also use the following syntax, which
-however is not thread-safe and generally less flexible.
+however is deprecated, not thread-safe and generally less flexible.
 
 ```julia
 mungify_exe() do exe
