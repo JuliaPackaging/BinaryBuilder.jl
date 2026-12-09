@@ -208,7 +208,7 @@ The following variables are useful to control the build script over different ta
 
 ## Compiler flags that stop the build
 
-The products must run on every CPU of the target architecture, so by default the compiler wrappers in the build environment exit with an error when they are passed `-march=` (`lock_microarchitecture=false` in [`build_tarballs`](@ref) turns this off).  To build optimized variants for specific microarchitectures, use [`expand_microarchitectures`](@ref) instead.  The GCC wrappers also reject `-Ofast`, `-ffast-math` and `-funsafe-math-optimizations`.  Remove these flags from the build system of the package, for example with `sed`.
+The products must run on every CPU of the target architecture, so by default the compiler wrappers in the build environment exit with an error when they are passed `-march=`.  To build optimized variants for specific microarchitectures, use [`expand_microarchitectures`](@ref) instead.  The GCC wrappers also reject `-Ofast`, `-ffast-math` and `-funsafe-math-optimizations`.  Remove these flags from the build system of the package, for example with `sed`.
 
 ## Using GCC on macOS and FreeBSD
 
