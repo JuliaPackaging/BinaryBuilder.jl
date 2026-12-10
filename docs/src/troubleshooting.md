@@ -32,7 +32,7 @@ For example, if the project uses Autotools you can set the `CPPFLAGS` environmen
 ```sh
 export CPPFLAGS="-I${includedir}"
 ./configure --prefix=${prefix} --build=${MACHTYPE} --host=${target}
-make -j${nprocs}
+make -j${nproc}
 make install
 ```
 
@@ -48,7 +48,7 @@ For Autotools- and CMake-based builds, you can the set the `LDFLAGS` environment
 ```sh
 export LDFLAGS="-L${libdir}"
 ./configure --prefix=${prefix} --build=${MACHTYPE} --host=${target}
-make -j${nprocs}
+make -j${nproc}
 make install
 ```
 
@@ -95,7 +95,7 @@ Generally speaking, we try to build with the as old as possible version of GCC (
 
 ### Running foreign executables
 
-The build environment provided by `BinaryBuilder` is a `x86_64-linux-musl`, and it can run executables for the following platforms: `x86_64-linux-musl`, `x86_64-linux-gnu`, `i686-linux-gnu`.  For all other platforms, if the build system tries to run a foreign executable you'll get an error, usually something like
+The build environment provided by `BinaryBuilder` is a `x86_64-linux-musl`, and it can run executables for the following platforms: `x86_64-linux-musl`, `x86_64-linux-gnu`, `i686-linux-musl`, `i686-linux-gnu`.  For all other platforms, if the build system tries to run a foreign executable you'll get an error, usually something like
 
 ```
 ./foreign.exe: line 1: ELF��
@@ -159,7 +159,7 @@ if [[ "${target}" == *-freebsd* ]]; then
     export LDFLAGS="-lexecinfo"
 fi
 ./configure --prefix=${prefix} --build=${MACHTYPE} --host=${target}
-make -j${nprocs}
+make -j${nproc}
 make install
 ```
 
@@ -199,7 +199,7 @@ if [[ "${target}" == *-mingw* ]]; then
     FLAGS+=(LDFLAGS="-no-undefined")
 fi
 ./configure --prefix=${prefix} --build=${MACHTYPE} --host=${target}
-make -j${nprocs} "${FLAGS[@]}"
+make -j${nproc} "${FLAGS[@]}"
 make install
 ```
 
@@ -223,7 +223,7 @@ In the meantime, you may be able to remove these macros. They are often not requ
 
 ## macOS
 
-### CMake complains "No known for CXX compiler"
+### CMake complains "No known features for CXX compiler"
 
 E.g. error messages like:
 ```

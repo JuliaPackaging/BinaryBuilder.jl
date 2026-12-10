@@ -6,11 +6,11 @@ First, make sure that you can compile that project natively on whatever platform
 
 ### How do I use this to compile my Julia code?
 
-This package does not compile Julia code; it compiles C/C++/Fortran dependencies.  Think about that time you wanted to use `IJulia` and you needed to download/install `libnettle`.  The purpose of this package is to make generated tarballs that can be downloaded/installed painlessly as possible.
+This package does not compile Julia code; it compiles dependencies written in other languages, such as C, C++, Fortran, Rust or Go.  Think about that time you wanted to use `IJulia` and you needed to download/install `libnettle`.  The purpose of this package is to make generated tarballs that can be downloaded/installed painlessly as possible.
 
 ### What is this I hear about the macOS SDK license agreement?
 
-Apple restricts distribution and usage of the macOS SDK, a necessary component to build software for macOS targets.  Please read the [Apple and Xcode SDK agreement](https://images.apple.com/legal/sla/docs/xcode.pdf) for more information on the restrictions and legal terms you agree to when using the SDK to build software for Apple operating systems. Copyright law is a complex area and you should not take legal advice from FAQs on the internet. This toolkit is designed to primarily run on Linux, though it can of course be used within a virtualized environment on a macOS machine or directly by running Linux Apple hardware. The Docker runner implements the virtualization approach on macOS machines.  `BinaryBuilder.jl`, by default, will not automatically download or use the macOS SDK on non-apple host operating systems, unless the `BINARYBUILDER_AUTOMATIC_APPLE` environment variable is set to `true`.
+Apple restricts distribution and usage of the macOS SDK, a necessary component to build software for macOS targets.  Please read the [Apple and Xcode SDK agreement](https://images.apple.com/legal/sla/docs/xcode.pdf) for more information on the restrictions and legal terms you agree to when using the SDK to build software for Apple operating systems. Copyright law is a complex area and you should not take legal advice from FAQs on the internet. This toolkit is designed to primarily run on Linux, though it can of course be used within a virtualized environment on a macOS machine or directly by running Linux Apple hardware. The Docker runner implements the virtualization approach on macOS machines.  On any host operating system, `BinaryBuilder.jl` asks you to accept the license before it downloads the macOS SDK the first time, and refuses to build for macOS in a non-interactive session, unless the `BINARYBUILDER_AUTOMATIC_APPLE` environment variable is set to `true`.
 
 ### Are there other environment variables I can use?
 
@@ -48,7 +48,7 @@ A common use case is that you want to build a JLL package for, say, `Libfoo`, th
 julia build_tarballs.jl --debug --verbose --deploy="MY_USERNAME/Libfoo_jll.jl"
 ```
 
-replacing `MY_USERNAME` with your GitHub username: this will build the tarballs for all the platforms requested and upload them to a release of the `MY_USERNAME/Libfoo_jll.jl`, where the JLL package will also be created.  As explained above, you can pass argument the list of triplets of the platforms for you which you want to build the tarballs, in case you want to compile only some of them.  In the Julia REPL, you can install this package as any unregistered package with
+replacing `MY_USERNAME` with your GitHub username: this will build the tarballs for all the platforms requested and upload them to a release of the `MY_USERNAME/Libfoo_jll.jl`, where the JLL package will also be created.  You can pass the comma-separated list of triplets of the platforms for which you want to build the tarballs as an argument, in case you want to compile only some of them.  In the Julia REPL, you can install this package as any unregistered package with
 
 ```julia
 ]add https://github.com/MY_USERNAME/Libfoo_jll.jl.git
