@@ -425,6 +425,16 @@ end
             # Test that `libfoo.dll` gets moved to `bin` if it's a windows
             contents = list_tarball_files(tarball_path)
             @test "bin/libfoo.$(platform_dlext(platform))" in contents
+
+            testdir = joinpath(build_path, "testdir")
+            mkdir(testdir)
+            unpack(tarball_path, testdir)
+            readmeta(joinpath(testdir, "bin", "libfoo.dll")) do handles
+                handle = only(handles)
+                @test Auditor.should_ignore_lib("AVRT.dll", handle, platform)
+                @test Auditor.should_ignore_lib("avrt.dll", handle, platform)
+                @test !Auditor.should_ignore_lib("not-a-system-library.dll", handle, platform)
+            end
         end
     end
 end
