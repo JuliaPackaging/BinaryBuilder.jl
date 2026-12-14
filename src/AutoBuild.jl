@@ -137,6 +137,20 @@ const BUILD_HELP = (
     """
 )
 
+# The platforms named by a comma-separated list of triplets. Where `platforms` has a
+# platform with the same tags, use a copy of it instead of the parsed one: a recipe can set
+# comparison strategies on its platforms, which parsing would lose.
+function requested_platforms(triplets::AbstractString, platforms)
+    return map(split(triplets, ",")) do requested
+        parsed = BinaryBuilderBase.parse_platform(requested)
+        i = findfirst(platforms) do p
+            typeof(p) == typeof(parsed) &&
+                Base.BinaryPlatforms.tags(p) == Base.BinaryPlatforms.tags(parsed)
+        end
+        i === nothing ? parsed : deepcopy(platforms[i])
+    end
+end
+
 """
     build_tarballs(ARGS, src_name, src_version, sources, script, platforms,
                    products, dependencies; kwargs...)
@@ -319,7 +333,7 @@ function build_tarballs(ARGS, src_name, src_version, sources, script,
     # If the user passed in a platform (or a few, comma-separated) on the
     # command-line, use that instead of our default platforms
     if length(ARGS) > 0
-        platforms = BinaryBuilderBase.parse_platform.(split(ARGS[1], ","))
+        platforms = requested_platforms(ARGS[1], platforms)
     end
 
     # Check to make sure we have the necessary environment stuff

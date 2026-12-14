@@ -1,7 +1,7 @@
 ## Basic tests for simple utilities within BB
 using BinaryBuilder, Test, Pkg, UUIDs
 using BinaryBuilder: preferred_runner, resolve_jlls, CompilerShard, preferred_libgfortran_version, preferred_cxxstring_abi, gcc_version, available_gcc_builds, getversion, generate_compiler_wrappers!, getpkg, build_project_dict
-using BinaryBuilder: BUILD_META_VERSION, build_meta_path, read_build_meta, tarball_lookup_table, tarball_platform_key, write_build_meta
+using BinaryBuilder: BUILD_META_VERSION, build_meta_path, read_build_meta, tarball_lookup_table, tarball_platform_key, write_build_meta, requested_platforms
 using BinaryBuilder.BinaryBuilderBase
 using BinaryBuilder.Wizard
 
@@ -416,4 +416,18 @@ end
         write(meta_path, replace(original, tarball_hash => "garbage"))
         @test (@test_logs (:warn, r"malformed tarball hash") read_build_meta(tarball_path, products; verify=false)) === nothing
     end
+end
+
+@testset "Requested platforms" begin
+    strategy(a, b, a_requested, b_requested) = a == b || (a_requested ? b : a) == "1.0"
+    cuda_foo = Platform("x86_64", "linux"; cuda="1.2", foo="bar")
+    Base.BinaryPlatforms.set_compare_strategy!(cuda_foo, "cuda", strategy)
+
+    # tags in another order than `triplet` writes them
+    requested = requested_platforms("x86_64-linux-gnu-foo+bar-cuda+1.2,i686-linux-gnu,any",
+                                    [Platform("aarch64", "linux"), cuda_foo])
+    @test requested[1] == cuda_foo && requested[1] !== cuda_foo
+    @test platforms_match(requested[1], Platform("x86_64", "linux"; cuda="1.0"))
+    @test requested[2] == Platform("i686", "linux")
+    @test requested[3] isa AnyPlatform
 end
