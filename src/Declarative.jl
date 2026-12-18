@@ -6,7 +6,7 @@ per `build_tarballs()` call of the recipe.
 
 Return `objs`, the metadata of each call, and `merged`, the metadata of all calls merged
 into one.  In both, the sources, dependencies, products and platforms are Julia objects
-again.  Pass `objs` to [`rebuild_jll_package`](@ref).
+again.  Pass `objs` to [`rebuild_jll_package`](@ref) and `merged` to [`register_jll`](@ref).
 """
 function load_meta_json(path::AbstractString)
     objs = [JSON.parse(line; dicttype=Dict) for line in eachline(path) if !isempty(strip(line))]

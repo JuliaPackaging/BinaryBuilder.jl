@@ -651,17 +651,43 @@ is_yggdrasil() = get(ENV, "YGGDRASIL", "false") == "true"
 # Use a Buildkite environment variable to get the current commit hash
 yggdrasil_head() = get(ENV, "BUILDKITE_COMMIT", "")
 
+"""
+    register_jll(name, build_version, dependencies, julia_compat; push = true, kwargs...)
+    register_jll(merged::AbstractDict[, build_version]; kwargs...)
+
+Register version `build_version` of the JLL package in `code_dir`.  The registration is
+committed to a new branch in a local clone of the registry at `registry_url` (`General` by
+default).  That branch is then pushed, and a pull request is opened for it.
+
+The second method takes the merged build metadata of a recipe, as [`load_meta_json`](@ref)
+returns it, and registers the dependencies of all its `build_tarballs()` calls.
+
+# Keyword arguments
+
+- `push`: with `push = false`, stop after the local commit.  Nothing is pushed, no pull
+  request is opened and no GitHub authentication is needed.  The function then returns the
+  path of the clone, checked out at the new branch, and throws an error if the registration
+  fails.  The clone is the registry as it would be once the registration is merged, so it
+  can be used to test installing the package before publishing it.  If git has no
+  `user.name` or `user.email` configured, the commit gets a placeholder `BinaryBuilder`
+  author instead.
+- `registry_cache`: the directory that holds the registry clones, one subdirectory per
+  registry, named after the registry's UUID.
+"""
 function register_jll(name, build_version, dependencies, julia_compat;
                       deploy_repo="JuliaBinaryWrappers/$(namejll(name)).jl",
                       code_dir=codedir(name),
-                      gh_auth=Wizard.github_auth(;allow_anonymous=false),
-                      gh_username=gh_get_json(DEFAULT_API, "/user"; auth=gh_auth)["login"],
+                      push::Bool=true,
+                      gh_auth=push ? Wizard.github_auth(;allow_anonymous=false) : nothing,
+                      gh_username=push ? gh_get_json(DEFAULT_API, "/user"; auth=gh_auth)["login"] : nothing,
                       augment_platform_block::String="",
                       toplevel_block::String="",
                       lazy_artifacts::Bool=!isempty(augment_platform_block) && minimum_compat(julia_compat) < v"1.7",
-                      registry_url = "https://$(gh_username):$(gh_auth.token)@github.com/JuliaRegistries/General",
+                      registry_url = push ? "https://$(gh_username):$(gh_auth.token)@github.com/JuliaRegistries/General" :
+                                            "https://github.com/JuliaRegistries/General",
                       registry_fork_url = registry_url,
                       registry_fork_org = "JuliaRegistries",
+                      registry_cache = joinpath(Pkg.depots1(), "registries_binarybuilder"),
                       gh_auth_pr=gh_auth, # To open a PR we may in principle need a different token.
                       kwargs...)
     if !isempty(augment_platform_block) && minimum_compat(julia_compat) < v"1.6"
@@ -670,12 +696,28 @@ function register_jll(name, build_version, dependencies, julia_compat;
 
     # Calculate tree hash of wrapper code
     wrapper_tree_hash = bytes2hex(Pkg.GitTools.tree_hash(code_dir))
-    wrapper_commit_hash = LibGit2.head(code_dir)
 
     # Use RegistryTools to push up a new `General` branch with this JLL package registered within it
     # TODO: Update our fork periodically from upstream `General`.
-    cache = RegistryTools.RegistryCache(joinpath(Pkg.depots1(), "registries_binarybuilder"))
-    cache.registries[registry_url] = Base.UUID("23338594-aafe-5451-b93e-139f81909106")
+    cache = RegistryTools.RegistryCache(registry_cache)
+    # RegistryTools looks registries up in the cache by their normalized URL
+    registry_url = Pkg.GitTools.normalize_url(registry_url)
+    if occursin(r"github\.com[:/]JuliaRegistries/General(\.git)?/?$", registry_url)
+        # The UUID of `General` is known, so an existing clone of it is found and updated
+        # rather than cloned again.  RegistryTools clones any other registry afresh and
+        # reads its UUID from the clone, so that every registry has a directory of its own.
+        cache.registries[registry_url] = Base.UUID("23338594-aafe-5451-b93e-139f81909106")
+    end
+    # With `push = false` the commit never leaves this machine, so it should not fail
+    # just because git has no identity configured.
+    gitconfig = Dict{String,String}()
+    if !push
+        for (key, fallback) in ("user.name" => "BinaryBuilder", "user.email" => "binarybuilder@localhost")
+            if !success(pipeline(`git config --get $(key)`; stdout=devnull, stderr=devnull))
+                gitconfig[key] = fallback
+            end
+        end
+    end
     jllwrappers_compat = DEFAULT_JLLWRAPPERS_VERSION_SPEC
     project = Pkg.Types.Project(build_project_dict(name, build_version, dependencies, julia_compat; jllwrappers_compat, lazy_artifacts, augment_platform_block))
     project_file = joinpath(mktempdir(), "Project.toml")
@@ -688,12 +730,20 @@ function register_jll(name, build_version, dependencies, julia_compat;
         registry=registry_url,
         registry_fork=registry_fork_url,
         cache=cache,
-        push=true,
+        push,
+        gitconfig,
         checks_triggering_error = errors,
     )
+    if !push
+        if haskey(reg_branch.metadata, "error")
+            error("Cannot register $(namejll(name)) v$(build_version): $(reg_branch.metadata["error"])")
+        end
+        return RegistryTools.path(cache, registry_url)
+    end
     if haskey(reg_branch.metadata, "error")
         @error(reg_branch.metadata["error"])
     else
+        wrapper_commit_hash = LibGit2.head(code_dir)
         pr_title = "New $(_package_is_registered(namejll(name)) ? "version" : "package"): $(namejll(name)) v$(build_version)"
         # Open pull request against JuliaRegistries/General
         body = """
@@ -725,6 +775,15 @@ function register_jll(name, build_version, dependencies, julia_compat;
         @debug "Opening pull request" params reg_branch deploy_repo
         Wizard.create_or_update_pull_request("JuliaRegistries/General", params; auth=gh_auth_pr)
     end
+end
+
+function register_jll(merged::AbstractDict,
+                      build_version::VersionNumber = get_next_wrapper_version(merged["name"], merged["version"]);
+                      kwargs...)
+    dependencies = AbstractDependency[d for d in merged["dependencies"] if is_runtime_dependency(d)]
+    options = wrapper_options(merged)
+    return register_jll(merged["name"], build_version, dependencies, options.julia_compat;
+                        options.augment_platform_block, options.lazy_artifacts, kwargs...)
 end
 
 # The `build_tarballs()` options that determine the files shared by all platforms of a JLL

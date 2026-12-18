@@ -416,13 +416,31 @@ end
     end
 end
 
-@testset "JLLs - from meta-json" begin
+@testset "JLLs - from meta-json, registered locally" begin
     products = Product[LibraryProduct("libfoo", :libfoo)]
     linux = Platform("x86_64", "linux")
     macos = Platform("aarch64", "macos")
     products_info = Dict{Product,Any}(products[1] => Dict("path" => "lib/libfoo.so", "soname" => "libfoo.so"))
     upload_prefix = "https://github.com/JuliaBinaryWrappers/Foo_jll.jl/releases/download/Foo-v1.1.0+0"
     build_version = v"1.1.0+0"
+    git_identity = ("GIT_AUTHOR_NAME" => "BB", "GIT_AUTHOR_EMAIL" => "bb@example.com",
+                    "GIT_COMMITTER_NAME" => "BB", "GIT_COMMITTER_EMAIL" => "bb@example.com")
+    # A registry to clone, holding the packages given as `uuid => name`
+    function make_registry(path, packages)
+        mkpath(path)
+        open(joinpath(path, "Registry.toml"), "w") do io
+            println(io, "name = \"Test\"\nuuid = \"$(uuid4())\"\n\n[packages]")
+            for (uuid, name) in packages
+                println(io, "$(uuid) = { name = \"$(name)\", path = \"$(name)\" }")
+            end
+        end
+        withenv(git_identity...) do
+            run(`git -C $(path) init -q`)
+            run(`git -C $(path) add Registry.toml`)
+            run(`git -C $(path) commit -q -m init`)
+        end
+        return path
+    end
 
     mktempdir() do dir
         download_dir = mkpath(joinpath(dir, "download"))
@@ -472,10 +490,41 @@ end
         rebuild()
         @test_throws_msg r"No platform of Foo was selected" rebuild(; platform_filter = Sys.iswindows)
 
-        # Calls that disagree on the options behind the shared files cannot be generated
+        # Register it in a clone of a registry, with the dependencies of all calls
+        jllwrappers = "692b3bcd-3c85-4b1f-b108-f13ce0eb3210" => "JLLWrappers"
+        registry_url = make_registry(joinpath(dir, "registry"), [jllwrappers, string(BinaryBuilder.jll_uuid("Top_jll")) => "Top_jll"])
+        # No git identity is needed, and the clone is named after the registry's UUID,
+        # even when the URL is written with a trailing slash
+        registry_cache = joinpath(dir, "cache")
+        registry = withenv("GIT_CONFIG_GLOBAL" => devnull, "GIT_CONFIG_NOSYSTEM" => "1") do
+            BinaryBuilder.register_jll(merged, build_version; code_dir, push=false, registry_cache,
+                                       registry_url = registry_url * "/")
+        end
+        @test dirname(registry) == registry_cache
+        @test basename(registry) == TOML.parsefile(joinpath(registry_url, "Registry.toml"))["uuid"]
+        package = joinpath(registry, "jll", "F", "Foo_jll")
+        versions = TOML.parsefile(joinpath(package, "Versions.toml"))
+        @test versions["1.1.0+0"]["git-tree-sha1"] == bytes2hex(Pkg.GitTools.tree_hash(code_dir))
+        deps = only(values(TOML.parsefile(joinpath(package, "Deps.toml"))))
+        @test haskey(deps, "Zlib_jll") && haskey(deps, "Top_jll")
+        # The registered dependencies are all in the package's `Project.toml`
+        @test issubset(keys(deps), keys(project["deps"]))
+        @test only(values(TOML.parsefile(joinpath(package, "Compat.toml"))))["julia"] == "1.6.0-1"
+        # The registry that was cloned is untouched
+        @test !ispath(joinpath(registry_url, "jll"))
+
+        # A failed registration throws
+        empty_registry = make_registry(joinpath(dir, "empty_registry"), [])
+        @test_throws_msg r"Cannot register Foo_jll" BinaryBuilder.register_jll(
+            merged, build_version; code_dir, push=false, registry_url=empty_registry, registry_cache)
+        # The clone of the first registry, in the same cache, is still there
+        @test isfile(joinpath(package, "Versions.toml"))
+
+        # Calls that disagree on the options behind the shared files cannot be generated or registered
         write(meta_json, meta(linux, Dependency[]), "\n", meta(macos, Dependency[]; lazy_artifacts=true), "\n")
         objs, merged = BinaryBuilder.load_meta_json(meta_json)
         @test_throws_msg r"differ in their options" rebuild()
+        @test_throws_msg r"differ in `lazy_artifacts`" BinaryBuilder.register_jll(merged, build_version; code_dir, push=false)
     end
 end
 
