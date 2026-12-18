@@ -1,3 +1,21 @@
+"""
+    load_meta_json(path::AbstractString) -> (objs, merged)
+
+Read the build metadata that `build_tarballs.jl --meta-json=<path>` wrote: one JSON object
+per `build_tarballs()` call of the recipe.
+
+Return `objs`, the metadata of each call, and `merged`, the metadata of all calls merged
+into one.  In both, the sources, dependencies, products and platforms are Julia objects
+again.  Pass `objs` to [`rebuild_jll_package`](@ref) and `merged` to [`register_jll`](@ref).
+"""
+function load_meta_json(path::AbstractString)
+    objs = [JSON.parse(line; dicttype=Dict) for line in eachline(path) if !isempty(strip(line))]
+    isempty(objs) && error("$(path) holds no build metadata")
+    # `merge_json_objects` mutates its input, so merge a copy
+    merged = cleanup_merged_object!(merge_json_objects(deepcopy(objs)))
+    return cleanup_merged_object!.(objs), merged
+end
+
 # merge multiple JSON objects garnered via `--meta-json`
 function merge_json_objects(objs::Vector)
     merged = Dict()
