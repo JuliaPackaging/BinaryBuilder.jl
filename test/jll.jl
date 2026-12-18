@@ -416,6 +416,69 @@ end
     end
 end
 
+@testset "JLLs - from meta-json" begin
+    products = Product[LibraryProduct("libfoo", :libfoo)]
+    linux = Platform("x86_64", "linux")
+    macos = Platform("aarch64", "macos")
+    products_info = Dict{Product,Any}(products[1] => Dict("path" => "lib/libfoo.so", "soname" => "libfoo.so"))
+    upload_prefix = "https://github.com/JuliaBinaryWrappers/Foo_jll.jl/releases/download/Foo-v1.1.0+0"
+    build_version = v"1.1.0+0"
+
+    mktempdir() do dir
+        download_dir = mkpath(joinpath(dir, "download"))
+        code_dir = joinpath(dir, "code")
+        for platform in (linux, macos)
+            tarball = joinpath(download_dir, "Foo.v1.1.0.$(triplet(platform)).tar.gz")
+            write(tarball, triplet(platform))
+            BinaryBuilder.write_build_meta(tarball, open(io -> bytes2hex(sha256(io)), tarball),
+                                           Base.SHA1(Sys.islinux(platform) ? "1"^40 : "2"^40), products_info)
+        end
+
+        # A recipe that calls `build_tarballs()` twice, each time with a dependency of its own
+        meta_json = joinpath(dir, "meta.json")
+        meta(platform, dependencies; kwargs...) = BinaryBuilder.JSON.json(BinaryBuilder.get_meta_json(
+            "Foo", v"1.1.0", AbstractSource[], "", [platform], products, dependencies; julia_compat="1.6", kwargs...))
+        write(meta_json, meta(linux, [Dependency("Zlib_jll")]), "\n\n",
+              meta(macos, [RuntimeDependency("Top_jll"; top_level=true)]), "\n")
+        objs, merged = BinaryBuilder.load_meta_json(meta_json)
+        @test [obj["platforms"] for obj in objs] == [[linux], [macos]]
+        @test merged["platforms"] == [linux, macos]
+        @test merged["version"] == v"1.1.0"
+        @test getname.(merged["dependencies"]) == ["Zlib_jll", "Top_jll"]
+
+        rebuild(; kwargs...) = BinaryBuilder.rebuild_jll_package(objs; download_dir, upload_prefix, build_version, code_dir, kwargs...)
+        artifact_oses() = sort([a["os"] for a in TOML.parsefile(joinpath(code_dir, "Artifacts.toml"))["Foo"]])
+        @test rebuild() == build_version
+        @test artifact_oses() == ["linux", "macos"]
+        # The files shared by all platforms list the dependencies of every call, while
+        # each wrapper only uses those of its own call
+        shared_files() = [read(joinpath(code_dir, file), String) for file in ("Project.toml", joinpath("src", "Foo_jll.jl"))]
+        shared = shared_files()
+        project = TOML.parsefile(joinpath(code_dir, "Project.toml"))
+        @test project["version"] == "1.1.0+0"
+        @test haskey(project["deps"], "Zlib_jll")
+        @test haskey(project["deps"], "Top_jll")
+        @test occursin("using Top_jll", shared[2])
+        @test occursin("Zlib_jll", read(joinpath(code_dir, "src", "wrappers", "$(triplet(linux)).jl"), String))
+        @test !occursin("Zlib_jll", read(joinpath(code_dir, "src", "wrappers", "$(triplet(macos)).jl"), String))
+
+        # Selecting a subset of the platforms leaves the shared files unchanged
+        for (platform_filter, os) in (Sys.islinux => "linux", Sys.isapple => "macos")
+            rebuild(; platform_filter)
+            @test artifact_oses() == [os]
+            @test readdir(joinpath(code_dir, "src", "wrappers")) == ["$(triplet(os == "linux" ? linux : macos)).jl"]
+            @test shared_files() == shared
+        end
+        rebuild()
+        @test_throws_msg r"No platform of Foo was selected" rebuild(; platform_filter = Sys.iswindows)
+
+        # Calls that disagree on the options behind the shared files cannot be generated
+        write(meta_json, meta(linux, Dependency[]), "\n", meta(macos, Dependency[]; lazy_artifacts=true), "\n")
+        objs, merged = BinaryBuilder.load_meta_json(meta_json)
+        @test_throws_msg r"differ in their options" rebuild()
+    end
+end
+
 @testset "JLLs - build options in meta-json" begin
     mktempdir() do dir
         cd(dir) do

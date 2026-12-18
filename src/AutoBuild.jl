@@ -727,6 +727,39 @@ function register_jll(name, build_version, dependencies, julia_compat;
     end
 end
 
+# The `build_tarballs()` options that determine the files shared by all platforms of a JLL
+# package: `Project.toml`, the main module and `.pkg`.  `obj` is the build metadata of one
+# call, or the merged metadata of several calls.  In merged metadata, an option that the
+# calls disagree on shows up as a vector of its values, which is an error.
+function wrapper_options(obj::AbstractDict)
+    for key in ("julia_compat", "augment_platform_block", "lazy_artifacts", "toplevel_block")
+        if get(obj, key, nothing) isa AbstractVector
+            error("The `build_tarballs()` calls of $(obj["name"]) differ in `$(key)`: $(obj[key])")
+        end
+    end
+    julia_compat = get(obj, "julia_compat", DEFAULT_JULIA_VERSION_SPEC)
+    augment_platform_block = get(obj, "augment_platform_block", "")
+    lazy_artifacts = get(obj, "lazy_artifacts", !isempty(augment_platform_block) && minimum_compat(julia_compat) < v"1.7")
+    toplevel_block = get(obj, "toplevel_block", "")
+    return (; julia_compat, augment_platform_block, lazy_artifacts, toplevel_block)
+end
+
+# Return the directory holding the tarballs to generate a JLL package from, and the URL
+# prefix that the package will download them from.  Without a `download_dir`, download the
+# tarballs of the GitHub release of `build_version`.
+function rebuild_tarballs(name, build_version, download_dir, upload_prefix; gh_org, verbose)
+    if download_dir === nothing
+        download_dir = mktempdir()
+        repo = "$(gh_org)/$(namejll(name)).jl"
+        tag = "$(name)-v$(build_version)"
+        download_github_release(download_dir, repo, tag; verbose=verbose)
+        upload_prefix = "https://github.com/$(repo)/releases/download/$(tag)"
+    elseif upload_prefix === nothing
+        error("If download_dir is specified, you must specify upload_prefix as well!")
+    end
+    return download_dir, upload_prefix
+end
+
 function get_meta_json(
                    src_name::AbstractString,
                    src_version::VersionNumber,
@@ -1214,50 +1247,102 @@ function init_jll_package(code_dir, deploy_repo;
     end
 end
 
-# rebuild_jll_package is not called from anywhere in BinaryBuilder,
-# but rather from JuliaPackaging/Yggdrasil/.ci/register_package.jl
-function rebuild_jll_package(obj::Dict;
+"""
+    rebuild_jll_package(objs::AbstractVector{<:AbstractDict}; kwargs...)
+    rebuild_jll_package(obj::AbstractDict; kwargs...)
+
+Generate the JLL package of a recipe in `code_dir` from tarballs that have already been
+built.  `objs` is the build metadata of each `build_tarballs()` call of the recipe, as
+[`load_meta_json`](@ref) returns it; `obj` is that of a single call.
+
+The tarballs are read from `download_dir`, and the package will download them from
+`upload_prefix`.  Without a `download_dir`, the tarballs of the GitHub release of
+`build_version` are downloaded and used.
+
+With `objs`, each call contributes the wrappers of its own platforms.  The files shared by
+all platforms (`Project.toml`, the main module and `.pkg`) are generated from all calls
+together: they list the dependencies of every call, and the calls must agree on
+`julia_compat`, `lazy_artifacts`, `augment_platform_block` and `toplevel_block`.
+
+`platform_filter` restricts the package to the platforms it returns `true` for, e.g. when
+tarballs were built for only some of them.  The shared files are the same whichever
+platforms are selected.
+
+BinaryBuilder itself does not call this function; Yggdrasil's CI does.
+"""
+function rebuild_jll_package(objs::AbstractVector{<:AbstractDict};
+                             download_dir = nothing,
+                             upload_prefix = nothing,
+                             build_version = nothing,
+                             code_dir::String = codedir(first(objs)["name"]),
+                             platform_filter = platform -> true,
+                             gh_org::String = "JuliaBinaryWrappers",
+                             verbose::Bool = false,
+                             from_scratch::Bool = true,
+                             kwargs...)
+    name = first(objs)["name"]
+    all(obj -> obj["name"] == name, objs) || error("The build metadata is of several packages: $(join(unique(obj["name"] for obj in objs), ", "))")
+    if build_version === nothing
+        build_version = get_next_wrapper_version(name, first(objs)["version"])
+    end
+
+    any(platform_filter, platform for obj in objs for platform in obj["platforms"]) || error("No platform of $(name) was selected")
+
+    # The shared files are generated from all calls, including those with no selected platform
+    options = unique(wrapper_options.(objs))
+    length(options) == 1 || error("The `build_tarballs()` calls of $(name) differ in their options: $(options)")
+    package_dependencies = unique(JSON.lower, AbstractDependency[d for obj in objs for d in obj["dependencies"]])
+
+    # Resolve the tarballs here, so that a GitHub release is downloaded once for all calls
+    download_dir, upload_prefix = rebuild_tarballs(name, build_version, download_dir, upload_prefix; gh_org, verbose)
+    for obj in objs
+        platforms = filter(platform_filter, obj["platforms"])
+        isempty(platforms) && continue
+        # Each call only looks up the reused tarballs of its own platforms
+        rebuild_jll_package(obj; download_dir, upload_prefix, build_version, code_dir, platforms,
+                            package_dependencies, verbose, from_scratch, kwargs...)
+        from_scratch = false
+    end
+    return build_version
+end
+
+function rebuild_jll_package(obj::AbstractDict;
                              download_dir = nothing,
                              build_meta_dir = nothing,
                              reused_urls::AbstractVector = String[],
                              upload_prefix = nothing,
                              build_version = nothing,
+                             code_dir::String = codedir(obj["name"]),
+                             platforms::Vector = obj["platforms"],
+                             package_dependencies::Vector = obj["dependencies"],
                              gh_org::String = "JuliaBinaryWrappers",
                              verbose::Bool = false,
                              from_scratch::Bool = true)
     if build_version === nothing
         build_version = BinaryBuilder.get_next_wrapper_version(obj["name"], obj["version"])
     end
-    if download_dir === nothing
-        download_dir = mktempdir()
-        repo = "$(gh_org)/$(namejll(obj["name"])).jl"
-        tag = "$(obj["name"])-v$(build_version)"
-        download_github_release(download_dir, repo, tag; verbose=verbose)
-        upload_prefix = "https://github.com/$(repo)/releases/download/$(tag)"
-    elseif upload_prefix === nothing
-        error("If download_dir is specified, you must specify upload_prefix as well!")
-    end
+    download_dir, upload_prefix = rebuild_tarballs(obj["name"], build_version, download_dir, upload_prefix; gh_org, verbose)
 
-    julia_compat = get(obj, "julia_compat", DEFAULT_JULIA_VERSION_SPEC)
-    augment_platform_block = get(obj, "augment_platform_block", "")
-    lazy_artifacts = get(obj, "lazy_artifacts", !isempty(augment_platform_block) && minimum_compat(julia_compat) < v"1.7")
+    options = wrapper_options(obj)
     return rebuild_jll_package(
         obj["name"],
         build_version,
         obj["sources"],
-        obj["platforms"],
+        platforms,
         obj["products"],
         obj["dependencies"],
         download_dir,
         upload_prefix;
+        code_dir,
+        package_dependencies,
         build_meta_dir = something(build_meta_dir, download_dir),
         reused_urls,
         verbose,
-        lazy_artifacts,
-        julia_compat,
+        options.lazy_artifacts,
+        options.julia_compat,
         init_block = get(obj, "init_block", ""),
-        augment_platform_block,
-        toplevel_block = get(obj, "toplevel_block", ""),
+        options.augment_platform_block,
+        options.toplevel_block,
         from_scratch,
     )
 end
@@ -1634,6 +1719,10 @@ function build_jll_package(src_name::String,
                            dependencies::Vector,
                            bin_path::String;
                            products::Vector = Product[],
+                           # The dependencies of the whole package, for the files shared
+                           # by all platforms.  They differ from `dependencies` when this
+                           # generates only some of the package's platforms.
+                           package_dependencies::Vector = dependencies,
                            verbose::Bool = false,
                            julia_compat::String = DEFAULT_JULIA_VERSION_SPEC,
                            init_block::String = "",
@@ -1648,6 +1737,7 @@ function build_jll_package(src_name::String,
 
     # Drop build dependencies
     dependencies = [d for d in dependencies if is_runtime_dependency(d)]
+    package_dependencies = AbstractDependency[d for d in package_dependencies if is_runtime_dependency(d)]
 
     platforms = keys(build_output_meta)
     products_info = Dict{Product,Any}()
@@ -1928,7 +2018,7 @@ function build_jll_package(src_name::String,
             println(io, "using LazyArtifacts")
         end
 
-        for dep in dependencies
+        for dep in package_dependencies
             if is_top_level_dependency(dep)
                 println(io, "using $(getname(dep))")
             end
@@ -2027,14 +2117,14 @@ function build_jll_package(src_name::String,
         end
         # Note: here we list _all_ runtime dependencies, including those that may be
         # required only for some platforms.
-        if length(dependencies) > 0
+        if length(package_dependencies) > 0
             println(io)
             println(io, """
                         ## Dependencies
 
                         The following JLL packages are required by `$(namejll(src_name)).jl`:""")
             println(io)
-            print_jll.(Ref(io), sort(dependencies, by = getname))
+            print_jll.(Ref(io), sort(package_dependencies, by = getname))
         end
         if length(keys(products_info)) > 0
             println(io)
@@ -2080,7 +2170,7 @@ function build_jll_package(src_name::String,
     # Add a Project.toml.  Note: here we list _all_ runtime dependencies, including those
     # that may be required only for some platforms.
     jllwrappers_compat = DEFAULT_JLLWRAPPERS_VERSION_SPEC
-    project = build_project_dict(src_name, build_version, dependencies, julia_compat; lazy_artifacts, jllwrappers_compat, augment_platform_block)
+    project = build_project_dict(src_name, build_version, package_dependencies, julia_compat; lazy_artifacts, jllwrappers_compat, augment_platform_block)
     open(joinpath(code_dir, "Project.toml"), "w") do io
         TOML.print(io, project)
     end
